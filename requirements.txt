@@ -8,4 +8,14 @@ pandas
 tabulate
 elasticsearch==8.0.0
 pyvespa==0.51.0
+clickhouse-connect>=0.8.0
+psycopg[binary]>=3.2
+nltk==3.9.2
+beir
 
+optimum[onnxruntime]>=1.24.0
+onnxruntime>=1.19,<1.20
+dm-onnxconverter-common>=1.14.1
+
+sentence-transformers~=5.2.0
+transformers

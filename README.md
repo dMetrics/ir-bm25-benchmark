@@ -149,6 +149,69 @@ python -m benchmark.manticore.evaluate data/nfcorpus test nfcorpus_es_like
 python -m benchmark.manticore.evaluate data/trec-covid test trec_covid_es_like
 ```
 
+Evaluating SereneDB:
+---
+
+Scripts live in [benchmark/serenedb](benchmark/serenedb) and mirror the ClickHouse ones. SereneDB speaks the PostgreSQL
+wire protocol, so they use `psycopg` (in `requirements.txt`).
+
+1. Start SereneDB v26.12.1 (port 7890, user `postgres`, trust auth for local testing):
+```shell
+docker run -d --name serenedb -p 7890:7890 -e SERENEDB_HOST_AUTH_METHOD=trust -v serenedb-data:/var/lib/serenedb serenedb/serenedb:26.12.1
+```
+
+Activate the project venv first (`source .venv/bin/activate`); conda `base` lacks `beir`/ONNX deps.
+Each script also accepts `--host`, `--port`, `--username`, `--password`.
+
+2. BM25: one inverted index on `title` + `content` with a dictionary that lowercases, removes the Elasticsearch English
+stop words (`benchmark/serenedb/data/elasticsearch_en_stop_words`) and applies the English stemmer. Scored with
+`BM25(idx.tableoid, 1.2, 0.75)`; title boosted 1.5x like the ClickHouse SQL (`--title-boost`).
+```shell
+python -m benchmark.serenedb.prepare data/trec-covid/corpus.jsonl --table-name trec_covid --recreate
+python -m benchmark.serenedb.prepare data/nfcorpus/corpus.jsonl --table-name nfcorpus --recreate
+python -m benchmark.serenedb.evaluate --data-paths "data/trec-covid,data/nfcorpus" --splits test --table-names "trec_covid,nfcorpus"
+```
+
+Tuned BM25 (best on nfcorpus, see [RESULTS-SERENEDB.md](RESULTS-SERENEDB.md)), same table, title and content still
+searched separately; only the title boost and k1 change:
+
+```shell
+python -m benchmark.serenedb.evaluate --data-paths data/nfcorpus --table-names nfcorpus --title-boost 0.5 --k1 2.0 --b 0.75
+```
+
+3. Embeddings (once per dataset, reusable by any engine): stella-400m, 1024 dims, document text = title + " " + text.
+Saved to `data/<dataset>/stella_400m_embeddings.npy` (row i = line i of `corpus.jsonl`, git-ignored). Batched,
+length-sorted (batch size 16), resumable (re-run the same command). `--device auto` (default) uses the Mac GPU
+(PyTorch MPS, ~0.3 s/doc on an M4 Pro vs ~1.3 s/doc for ONNX on CPU), CUDA if present, else ONNX on CPU (`--device cpu`).
+All devices give the same vectors (cosine 1.0, 512-token truncation).
+```shell
+python -m benchmark.serenedb.embed data/nfcorpus/corpus.jsonl
+python -m benchmark.serenedb.embed data/trec-covid/corpus.jsonl
+```
+
+4. Vector and hybrid tables: same BM25 index plus an HNSW cosine index on `vector`, loaded from the saved embeddings.
+```shell
+python -m benchmark.serenedb.prepare_hybrid data/nfcorpus/corpus.jsonl --table-name nfcorpus_hybrid --recreate --embeddings-file data/nfcorpus/stella_400m_embeddings.npy
+python -m benchmark.serenedb.prepare_hybrid data/trec-covid/corpus.jsonl --table-name trec_covid_hybrid --recreate --embeddings-file data/trec-covid/stella_400m_embeddings.npy
+```
+
+5. Evaluate (comma-separated datasets give a combined NDCG table; per-query metrics go to `benchmark_serenedb_*.csv`):
+- `evaluate_vector`: kNN cosine only.
+- `evaluate_hybrid`: weighted fusion as in the [SereneDB hybrid search docs](https://serenedb.com/docs/search/hybrid-search):
+  (1 - `alpha`) * min-max(BM25) + `alpha` * min-max(vector), 100 candidates per branch.
+  `--norm max --window 2000` reproduces the ClickHouse hybrid (BM25 / max BM25 + cosine similarity).
+- `evaluate_hybrid_rrf`: RRF as in the SereneDB docs: `RANK()` per branch, sum of 1 / (60 + rank), 100 per branch.
+  `--rrf-k 30 --fts-weight 3 --window 2000` reproduces the ClickHouse RRF.
+
+Results: [RESULTS-SERENEDB.md](./RESULTS-SERENEDB.md).
+```shell
+python -m benchmark.serenedb.evaluate_vector --data-paths "data/trec-covid,data/nfcorpus" --splits test --table-names "trec_covid_hybrid,nfcorpus_hybrid"
+python -m benchmark.serenedb.evaluate_hybrid --data-paths "data/trec-covid,data/nfcorpus" --splits test --table-names "trec_covid_hybrid,nfcorpus_hybrid" --alpha 0.5
+python -m benchmark.serenedb.evaluate_hybrid_rrf --data-paths "data/trec-covid,data/nfcorpus" --splits test --table-names "trec_covid_hybrid,nfcorpus_hybrid"
+```
+Queries are embedded like the ClickHouse scripts (stella DOCUMENT, no instruction); `--query-prompt` uses stella's
+query instruction instead. `--ef-search` sets `sdb_hnsw_ef_search`.
+
 Evaluating Elasticsearch:
 ---
 

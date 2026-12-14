@@ -4,3 +4,8 @@
 *.zip
 *.jsonl
 *.tsv
+
+# SereneDB benchmark: generated embeddings and per-query logs
+data/**/*.npy
+data/**/*.npy.progress
+benchmark_serenedb_*.csv

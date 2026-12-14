@@ -14,7 +14,7 @@ def evaluate(data_path: str,
              split: str,
              index_name: str,
              k_values: List[int] = [1, 2, 5, 10],
-             host: str = "http://127.0.0.1:9308"):
+             host: str = "http://research-01.dmetrics.internal:9308"):
     corpus, queries, qrels = GenericDataLoader(data_folder=data_path).load(split=split)
 
     # Defining the host is optional and defaults to http://127.0.0.1:9308

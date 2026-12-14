@@ -27,8 +27,8 @@ def prepare(data_file: str,
             stop_words: str = 'en',
             index_es_like: bool = False,
             index_exists: bool = False,
-            insert_batch_size: int = 1000,
-            host: str = "http://127.0.0.1:9308"):
+            insert_batch_size: int = 10000,
+            host: str = "http://research-01.dmetrics.internal:9308"):
     configuration = manticoresearch.Configuration(host=host)
     with manticoresearch.ApiClient(configuration) as api_client:
         raw_response = True
@@ -36,8 +36,7 @@ def prepare(data_file: str,
         if not index_exists:
             # Create an instance of the API class
             api_instance = manticoresearch.UtilsApi(api_client)
-            if index_es_like:
-                body = "CREATE TABLE {}(_id string, title text, content text, url string) " \
+            body = "CREATE TABLE IF NOT EXISTS {}(_id string, title text, content text, url string) " \
                        "stopwords='{}' " \
                        "index_exact_words='1' " \
                        "html_strip='1'" \
@@ -48,8 +47,6 @@ def prepare(data_file: str,
                        "stopwords_unstemmed='1'" \
                        "optimize_cutoff='1'" \
                     .format(index_name, stop_words)
-            else:
-                body = "CREATE TABLE {}(_id string, title text, content text, url string) ".format(index_name)
 
             try:
                 # Perform SQL requests
@@ -57,7 +54,7 @@ def prepare(data_file: str,
                 msg.info(api_response)
             except ApiException as e:
                 msg.fail("Exception when calling UtilsApi->sql: %s\n" % e)
-                sys.exit(1)
+
 
         # Create an instance of the API class
         api_instance = manticoresearch.IndexApi(api_client)
