@@ -10,7 +10,7 @@ SereneDB v26.12.1 (`serenedb/serenedb:26.12.1`, local Docker on an Apple M4 Pro)
   GROUP BY id). The ClickHouse-style settings are kept for comparison.
 - Query time is the average SereneDB round trip per query (excludes query embedding).
 
-trec-covid: pending (embeddings being generated).
+trec-covid results are in [their own section](#trec-covid-171332-docs-50-queries) below.
 
 Summary for nfcorpus (323 queries):
 
@@ -228,3 +228,85 @@ Run with the earlier version of `evaluate_hybrid_rrf.py` (ROW_NUMBER ranks); clo
 |  5 | R_cap    | 0.47988 | 0.44737 | 0.38705 | 0.3443  |
 |  6 | Hole     | 0.05573 | 0.06192 | 0.0904  | 0.10588 |
 |  7 | Accuracy | 0.47988 | 0.58514 | 0.68111 | 0.74923 |
+
+## trec-covid (171,332 docs, 50 queries)
+
+Same machine and engine versions as nfcorpus. Every load and every query run used one engine at a time, with nothing
+else running. Each BM25 engine ran three rounds; NDCG was identical across rounds and the time is the mean of the three.
+All engines return the top 2000 hits, and all 50 queries are scored.
+
+### BM25
+
+| engine | setup | NDCG@1 | NDCG@5 | NDCG@10 | Recall@10 | avg query time |
+|:--|:--|--:|--:|--:|--:|--:|
+| Manticore 32.1.3 | `trec_covid_es_like1` (same settings as nfcorpus) | **0.83** | **0.77408** | **0.71139** | **0.02040** | 23.5 ms |
+| SereneDB 26.12.1 | tuned on nfcorpus: title ^0.5 OR content, k1 2.0, b 0.75 | 0.78 | 0.73265 | 0.68105 | 0.01885 | **4.4 ms** |
+| ClickHouse 26.11 | term-postings BM25, title x1.5 | 0.82 | 0.71926 | 0.67638 | n/a | 19.0 ms |
+| SereneDB 26.12.1 | baseline (ClickHouse query shape): title ^1.5, k1 1.2, b 0.75 | 0.78 | 0.68090 | 0.64287 | 0.01782 | 4.6 ms |
+
+- The nfcorpus tuning carries over: +0.038 NDCG@10 over the SereneDB baseline. Manticore is still 0.03 ahead on
+  trec-covid; nothing was tuned on trec-covid.
+- Per-round times (ms): SereneDB baseline 4.9 / 4.6 / 4.2, tuned 4.6 / 4.3 / 4.4, Manticore 25.6 / 22.5 / 22.3,
+  ClickHouse 23.0 / 16.6 / 17.4.
+- The ClickHouse `evaluate.py` hardcodes `term_postings` and `dict_bm25_idf` (no suffix) for table names starting with
+  `trec`. The postings, IDF table and dictionary were built with the nfcorpus SQL above (`nfcorpus` → `trec_covid`),
+  then renamed to those names.
+
+Load time, one engine at a time:
+
+| engine | load |
+|:--|--:|
+| SereneDB BM25 table (COPY + inverted index) | 2.3 s (insert 1.1 s, index 1.2 s) |
+| SereneDB hybrid table (+ HNSW, 1024 dims) | 253 s (index 35 s; most of the rest is client CPU sending vectors) |
+| Manticore (`--index-es-like`) | 36 s |
+| ClickHouse (`benachmarking-ch` prepare, NLTK on the client) + postings/IDF SQL | 227 s + 3 s |
+
+### Vector and hybrid (SereneDB)
+
+On trec-covid the stella query instruction matters a lot. Queries encoded as documents (the ClickHouse-script default
+used for the nfcorpus table above) give vector NDCG@10 0.483. With `--query-prompt` the same index gives 0.823.
+An exact brute-force cosine search over the `.npy` file gives the same numbers (0.48330 / 0.82340), so the HNSW index
+loses nothing and the resumed embedding file is intact. On nfcorpus the prompt hardly changes anything (0.41242 →
+0.41345 exact).
+
+With `--query-prompt`:
+
+| method | settings | NDCG@1 | NDCG@10 | Recall@10 | avg query time |
+|:--|:--|--:|--:|--:|--:|
+| Hybrid weighted (docs) | **alpha 0.7**, min-max per branch, 100 per branch | 0.89 | **0.84304** | **0.02331** | 9.2 ms |
+| Hybrid RRF (docs) | k=60, equal weights, 100 per branch | 0.87 | 0.83914 | 0.02298 | 8.9 ms |
+| Vector | HNSW cosine, top 2000 | **0.90** | 0.82340 | 0.02248 | 20.8 ms |
+| BM25 tuned | (from the table above) | 0.78 | 0.68105 | 0.01885 | 4.4 ms |
+
+Alpha sweep (alpha = vector weight):
+
+| alpha | NDCG@1 | NDCG@10 | Recall@10 |
+|--:|--:|--:|--:|
+| 0.1 | 0.80 | 0.66947 | 0.01824 |
+| 0.3 | 0.83 | 0.72805 | 0.02007 |
+| 0.5 | 0.90 | 0.81005 | 0.02166 |
+| 0.7 | 0.89 | **0.84304** | 0.02331 |
+| 0.8 | 0.89 | 0.83311 | 0.02307 |
+| 0.9 | 0.90 | 0.82670 | 0.02258 |
+| vector only | 0.90 | 0.82340 | 0.02248 |
+
+Unlike nfcorpus, BM25 adds real value here: hybrid at alpha 0.7 is +0.020 over vector alone, and RRF +0.016.
+
+Without the query prompt (documents-style queries, for comparison with the nfcorpus table): vector 0.48330, RRF
+0.70050, best weighted 0.66678 (alpha 0.3).
+
+Commands:
+
+```shell
+python -m benchmark.serenedb.prepare data/trec-covid/corpus.jsonl --table-name trec_covid --recreate
+python -m benchmark.serenedb.prepare_hybrid data/trec-covid/corpus.jsonl --table-name trec_covid_hybrid --recreate --embeddings-file data/trec-covid/stella_400m_embeddings.npy
+python -m benchmark.serenedb.evaluate --data-paths data/trec-covid --table-names trec_covid --title-boost 0.5 --k1 2.0 --b 0.75
+python -m benchmark.serenedb.evaluate_vector --data-paths data/trec-covid --table-names trec_covid_hybrid --query-prompt
+python -m benchmark.serenedb.evaluate_hybrid --data-paths data/trec-covid --table-names trec_covid_hybrid --alpha 0.7 --query-prompt
+python -m benchmark.serenedb.evaluate_hybrid_rrf --data-paths data/trec-covid --table-names trec_covid_hybrid --query-prompt
+python -m benchmark.manticore.prepare data/trec-covid/corpus.jsonl trec_covid_es_like1 --index-es-like
+python -m benchmark.manticore.evaluate data/trec-covid test trec_covid_es_like1 --limit-k 2000 --no-drop-empty
+# ClickHouse (from benachmarking-ch; postings/IDF SQL as for nfcorpus, then rename to term_postings / dict_bm25_idf):
+python -m benchmark.clickhouse.prepare data/trec-covid/corpus.jsonl --table-name trec_covid --database lis --host localhost --port 8123
+python -m benchmark.clickhouse.evaluate --data-paths data/trec-covid --splits test --table-names trec_covid --database lis --host localhost --port 8123
+```
