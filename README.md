@@ -212,6 +212,28 @@ python -m benchmark.serenedb.evaluate_hybrid_rrf --data-paths "data/trec-covid,d
 Queries are embedded like the ClickHouse scripts (stella DOCUMENT, no instruction); `--query-prompt` uses stella's
 query instruction instead. `--ef-search` sets `sdb_hnsw_ef_search`.
 
+Cross-engine vector / hybrid comparison (SereneDB, Manticore, ClickHouse):
+---
+
+[benchmark/hybrid_compare](benchmark/hybrid_compare) queries all three engines with the same cached query vectors.
+Each engine's text branch is its own BM25 setup. RRF uses the same formula everywhere (k=60, equal weights, 100 per
+branch; native `OPTION fusion_method='rrf'` on Manticore). Results are in [RESULTS-SERENEDB.md](RESULTS-SERENEDB.md).
+
+Load the hybrid tables from the saved embeddings (no re-embedding):
+```shell
+python -m benchmark.serenedb.prepare_hybrid data/trec-covid/corpus.jsonl --table-name trec_covid_hybrid --recreate --embeddings-file data/trec-covid/stella_400m_embeddings.npy
+python -m benchmark.manticore.prepare_hybrid_npy data/trec-covid/corpus.jsonl trec_covid_hybrid --embeddings-file data/trec-covid/stella_400m_embeddings.npy --recreate
+python -m benchmark.clickhouse.prepare_hybrid_npy data/trec-covid/corpus.jsonl --table-name trec_covid_hybrid --embeddings-file data/trec-covid/stella_400m_embeddings.npy --recreate
+```
+
+Evaluate (`--mode vector|rrf|weighted`, `--query-prompt/--no-query-prompt`, `--rounds`, `--alpha`, `--ef`, RRF weights `--vec-weight` / `--fts-weight`), then
+compare runs saved from different loads with each other and with the exact top-k:
+```shell
+python -m benchmark.hybrid_compare.exact data/trec-covid --query-prompt --out runs/trec-covid_exact_prompt.json
+python -m benchmark.hybrid_compare.evaluate --engine manticore --mode rrf --data-path data/trec-covid --table trec_covid_hybrid --query-prompt --rounds 3 --out runs/mc_rrf_load1.json
+python -m benchmark.hybrid_compare.stability runs/mc_vector_load1.json runs/mc_vector_load2.json runs/mc_vector_load3.json --exact runs/trec-covid_exact_prompt.json
+```
+
 Evaluating Elasticsearch:
 ---
 

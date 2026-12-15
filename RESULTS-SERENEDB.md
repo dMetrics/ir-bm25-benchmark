@@ -10,7 +10,9 @@ SereneDB v26.12.1 (`serenedb/serenedb:26.12.1`, local Docker on an Apple M4 Pro)
   GROUP BY id). The ClickHouse-style settings are kept for comparison.
 - Query time is the average SereneDB round trip per query (excludes query embedding).
 
-trec-covid results are in [their own section](#trec-covid-171332-docs-50-queries) below.
+The SereneDB hybrid (RRF) setting for both datasets, compared with Manticore and ClickHouse, is summarised in [SERENEDB-BENCHMARKING.md](SERENEDB-BENCHMARKING.md).
+
+trec-covid results are in [their own section](#trec-covid-171332-docs-50-queries) below. The three-engine vector/hybrid comparison (SereneDB, Manticore, ClickHouse) is in [its own section](#vector-and-hybrid-serenedb-vs-manticore-3213-vs-clickhouse-2611).
 
 Summary for nfcorpus (323 queries):
 
@@ -310,3 +312,178 @@ python -m benchmark.manticore.evaluate data/trec-covid test trec_covid_es_like1 
 python -m benchmark.clickhouse.prepare data/trec-covid/corpus.jsonl --table-name trec_covid --database lis --host localhost --port 8123
 python -m benchmark.clickhouse.evaluate --data-paths data/trec-covid --splits test --table-names trec_covid --database lis --host localhost --port 8123
 ```
+
+## Vector and hybrid: SereneDB vs Manticore 32.1.3 vs ClickHouse 26.11
+
+All three engines get the same stella-400m document vectors (from the `.npy` files) and the same cached query vectors
+([benchmark/hybrid_compare](benchmark/hybrid_compare), commands in the README). Every load and every query run was done
+one engine at a time, never two engines at once. Each figure is the mean of 3 rounds over all queries; the
+NDCG/Recall are from round 1 of the first load.
+
+- Vector: HNSW cosine, top 100. SereneDB and ClickHouse use their default search ef; Manticore uses its default
+  (ef 10, oversampling 3, rescore on) with `LIMIT 100`.
+- Text branch: each engine's own BM25. SereneDB uses the tuned setup (title ^0.5 OR content, k1 2.0, b 0.75).
+  Manticore uses the es_like table with `bm25f(1.2,0.75)`. ClickHouse uses the benachmarking-ch hybrid FTS SQL
+  (NLTK tokens, title x1.5, term_stats IDF).
+- RRF: k=60, equal weights, 100 per branch. Manticore uses its native `OPTION fusion_method='rrf'`. SereneDB uses
+  its docs pattern and ClickHouse uses SQL `rank()`, both with the same formula.
+- Weighted: `(1-alpha)·text + alpha·vector`. SereneDB min-max normalises each branch over 100 candidates per branch.
+  ClickHouse uses the benachmarking-ch formula (BM25/max + max(cos, 0)) over 2000 candidates. **Manticore has
+  RRF only**: its manual lists no weighted/score fusion, so it has no weighted row.
+- Query prompt: "prompt" means queries are encoded with the stella query instruction. "no prompt" means they are
+  encoded as documents, like the ClickHouse scripts and the earlier slide numbers.
+
+### trec-covid (171,332 docs, 50 queries)
+
+With the query prompt:
+
+| engine | method | NDCG@1 | NDCG@10 | Recall@10 | avg query time |
+|:--|:--|--:|--:|--:|--:|
+| Manticore | RRF (native) | 0.92 | **0.85627** | **0.02377** | 33.0 ms |
+| SereneDB | RRF | **0.94** | 0.84910 | 0.02321 | 4.1 ms |
+| SereneDB | weighted alpha 0.7 | 0.92 | 0.84531 | 0.02318 | 3.9 ms |
+| ClickHouse | RRF | 0.93 | 0.83449 | 0.02312 | 134.8 ms |
+| SereneDB | weighted alpha 0.5 | **0.94** | 0.82806 | 0.02241 | 3.9 ms |
+| Manticore | vector | 0.90 | 0.82452 | 0.02253 | 3.3 ms |
+| ClickHouse | vector | 0.90 | 0.82343 | 0.02248 | 12.5 ms (19.6 / 9.1 / 8.8) |
+| SereneDB | vector | 0.90 | 0.82340 | 0.02248 | 3.0 ms |
+| ClickHouse | weighted alpha 0.7 | 0.90 | 0.81723 | 0.02288 | 542.6 ms |
+| ClickHouse | weighted alpha 0.5 | 0.88 | 0.78501 | 0.02166 | 553.7 ms |
+
+Without the query prompt:
+
+| engine | method | NDCG@1 | NDCG@10 | Recall@10 | avg query time |
+|:--|:--|--:|--:|--:|--:|
+| ClickHouse | weighted alpha 0.7 | 0.89 | **0.81673** | **0.02298** | 544.5 ms |
+| ClickHouse | weighted alpha 0.5 | 0.88 | 0.79641 | 0.02263 | 545.4 ms |
+| Manticore | RRF (native) | 0.89 | 0.78973 | 0.02157 | 32.9 ms |
+| SereneDB | RRF | 0.89 | 0.71735 | 0.01923 | 3.6 ms |
+| ClickHouse | RRF | 0.81 | 0.71662 | 0.01983 | 143.7 ms |
+| SereneDB | weighted alpha 0.5 | 0.88 | 0.66256 | 0.01759 | 3.8 ms |
+| SereneDB | weighted alpha 0.7 | 0.65 | 0.52024 | 0.01378 | 3.8 ms |
+| SereneDB / Manticore | vector | 0.63 | 0.48330 | 0.01265 | 3.3 / 3.2 ms |
+| ClickHouse | vector | 0.63 | 0.48252 | 0.01265 | 9.8 ms |
+
+### nfcorpus (3,633 docs, 323 queries)
+
+| engine | method | NDCG@10 prompt | NDCG@10 no prompt | Recall@10 prompt | avg query time (prompt) |
+|:--|:--|--:|--:|--:|--:|
+| Manticore | vector | **0.41345** | 0.41260 | **0.20916** | 3.4 ms |
+| SereneDB | weighted alpha 0.7 | 0.41317 | 0.41214 | 0.20909 | 4.0 ms |
+| SereneDB | vector | 0.41277 | 0.41151 | 0.20909 | 3.1 ms |
+| ClickHouse | vector | 0.41132 | 0.41020 | 0.20696 | 5.9 ms |
+| SereneDB | weighted alpha 0.5 | 0.40327 | 0.40440 | 0.20133 | 4.1 ms |
+| Manticore | RRF (native) | 0.39319 | 0.39523 | 0.19536 | 3.6 ms |
+| SereneDB | RRF | 0.39221 | 0.39696 | 0.19689 | 3.9 ms |
+| ClickHouse | weighted alpha 0.7 | 0.37618 | 0.37462 | 0.18918 | 69.6 ms |
+| ClickHouse | RRF | 0.37221 | 0.37272 | 0.18396 | 30.1 ms |
+| ClickHouse | weighted alpha 0.5 | 0.35460 | 0.35801 | 0.17810 | 69.6 ms |
+
+On nfcorpus BM25 adds nothing on top of vectors for any engine, so vector alone is about as good as hybrid gets.
+
+### Reading the numbers
+
+- **Vector quality is the same on all three engines.** All of them come within 0.002 NDCG@10 of the exact search
+  (see recall below). The query prompt is what matters on trec-covid (0.483 → 0.823). On nfcorpus it barely matters.
+- **Best hybrid on trec-covid (prompt on): Manticore native RRF 0.856, then SereneDB RRF 0.849.** The vector
+  branch is the same everywhere, so the gap comes from BM25: Manticore's BM25 is the strongest on trec-covid (0.711
+  vs SereneDB tuned 0.681 vs ClickHouse 0.676, see the BM25 table above).
+- **Speed:** SereneDB answers hybrid queries in about 4 ms on trec-covid. That is 8x faster than Manticore RRF
+  (33 ms), about 35x faster than ClickHouse RRF (135 ms) and over 100x faster than ClickHouse weighted (about
+  545 ms, 2000 candidates per branch). On vector-only queries SereneDB and Manticore are both about 3 ms and
+  ClickHouse is 9–20 ms.
+- **Without the prompt, ClickHouse weighted wins on trec-covid (0.817).** Its BM25/max + cosine formula over 2000
+  candidates holds up when the vector branch is weak. SereneDB's min-max weighting over 100 candidates does not:
+  at alpha 0.7 it falls to 0.520. With weak vectors use RRF or a low alpha. With the prompt, SereneDB weighted
+  alpha 0.7 (0.845) beats ClickHouse weighted (0.817).
+- These SereneDB numbers differ from the "Vector and hybrid (SereneDB)" section above for two reasons. Vector there
+  returned the top 2000 rather than 100 (20.8 ms vs 3.0 ms). Hybrid there used baseline BM25 rather than tuned
+  (RRF 0.839 vs 0.849).
+
+### Comparison with the slide numbers (early 2026)
+
+The slide's vector numbers (ClickHouse vector 0.48281 trec-covid / 0.41184 nfcorpus) match today's no-prompt runs
+(0.48252 / 0.41020). So the slide was measured without the query prompt.
+
+- nfcorpus "CH Hybrid" 0.354 matches ClickHouse weighted alpha 0.5 here (0.355 / 0.358).
+- nfcorpus "MC FTS + CH vector" was 0.373. Manticore's native RRF now gets 0.395 without the prompt.
+- trec-covid "MC FTS + CH vector" was 0.764. Manticore's native RRF now gets 0.790 without the prompt and 0.856
+  with it.
+- trec-covid "CH Hybrid" was 0.708. That is close to ClickHouse RRF here (0.717). ClickHouse weighted gets 0.796
+  without the prompt. I did not track down which settings the slide used.
+- The slide says Manticore has no hybrid search. That no longer holds: 32.1.3 has native RRF (`match()` +
+  `knn()` with `OPTION fusion_method='rrf'`). It has no weighted fusion.
+
+### Load times (3 loads each, one engine at a time)
+
+| engine | nfcorpus | trec-covid |
+|:--|--:|--:|
+| SereneDB (insert vectors + inverted index with HNSW) | 5.5 s (index 0.7 s) | 270 s (274 / 270 / 266; index 37 s) |
+| ClickHouse (NLTK on the client + OPTIMIZE FINAL + term_stats) | 9.0 s | 296 s (303 / 293 / 291; OPTIMIZE 26 s, term_stats 3 s) |
+| Manticore (insert + FLUSH RAMCHUNK + OPTIMIZE cutoff=1) | 14.1 s | 510 s (519 / 516 / 496; insert about 354 s) |
+
+### Do repeated loads return the same vector-search docs?
+
+Each engine's table was dropped and loaded 3 times from the same `.npy` file. After each load the same vector query
+was run (round 1 of each load). The table compares the loads with each other and with an exact brute-force cosine
+top-k (`benchmark.hybrid_compare.exact`):
+
+- overlap@k: the share of the top-k that two loads have in common, averaged over every pair of loads.
+- identical@k: the share of queries whose top-k is the same, in the same order, after all 3 loads.
+- recall@k vs exact: how much of the exact top-k each load returns.
+
+| dataset | engine | prompt | overlap@10 | identical@10 | identical@100 | recall@10 vs exact | recall@100 vs exact |
+|:--|:--|:--|--:|--:|--:|--:|--:|
+| trec-covid | SereneDB | yes | 0.9987 | 0.98 | 0.80 | 0.998–1.000 | 0.995–0.996 |
+| trec-covid | SereneDB | no | 1.0000 | 1.00 | 0.80 | 0.996 | 0.997 |
+| trec-covid | Manticore | yes | 1.0000 | 1.00 | 0.92 | 0.994 | 0.977–0.983 |
+| trec-covid | Manticore | no | 1.0000 | 1.00 | 0.82 | 1.000 | 0.984–0.989 |
+| trec-covid | ClickHouse | yes | 1.0000 | 1.00 | 0.70 | 0.998 | 0.992 |
+| trec-covid | ClickHouse | no | 0.9987 | 0.96 | 0.84 | 0.990–0.992 | 0.995 |
+| nfcorpus | SereneDB | yes | 0.9961 | 0.95 | 0.53 | 0.993–0.994 | 0.989–0.990 |
+| nfcorpus | SereneDB | no | 0.9961 | 0.95 | 0.56 | 0.994–0.998 | 0.992 |
+| nfcorpus | Manticore | yes | 0.9977 | 0.97 | 0.74 | 0.993–0.996 | 0.974–0.979 |
+| nfcorpus | Manticore | no | 0.9979 | 0.98 | 0.78 | 0.990–0.991 | 0.978–0.979 |
+| nfcorpus | ClickHouse | yes | 0.9775 | 0.71 | 0.06 | 0.979–0.988 | 0.976–0.980 |
+| nfcorpus | ClickHouse | no | 0.9804 | 0.73 | 0.08 | 0.981–0.987 | 0.978–0.983 |
+
+Hybrid RRF (prompt) across the 3 loads:
+
+| dataset | engine | overlap@10 | identical@10 |
+|:--|:--|--:|--:|
+| trec-covid | SereneDB | 0.9973 | 0.82 |
+| trec-covid | Manticore | 0.9893 | 0.96 |
+| trec-covid | ClickHouse | 1.0000 | 1.00 |
+| nfcorpus | SereneDB | 0.9943 | 0.91 |
+| nfcorpus | Manticore | 0.9967 | 0.96 |
+| nfcorpus | ClickHouse | 0.9762 | 0.66 |
+
+Answer: **no engine returns exactly the same docs after a reload.** HNSW graph building most likely depends on insert and
+thread order. Still, more than 99% of the top 10 is shared between loads for SereneDB and Manticore. ClickHouse
+shares 98% on nfcorpus.
+
+The differences do not change quality. NDCG@10 moves by at most 0.002 between loads, and every load returns over 97%
+of the exact top 100. Within one load, the same query returns the same ids every round for all engines on
+nfcorpus. On trec-covid, SereneDB hybrid and all ClickHouse modes sometimes reorder results between rounds. Most of
+these are tied scores beyond the top 10. Only 1 of 50 queries (SereneDB RRF) had a different top-10 set.
+
+### Weighted RRF (vector : BM25), SereneDB and Manticore
+
+Same tables as above (the third load), one engine at a time, 3 rounds each. Set with
+`benchmark.hybrid_compare.evaluate --mode rrf --vec-weight W --fts-weight 1`. Manticore uses its native
+`fusion_weights=(text=…, dense=…)`. NDCG@10:
+
+| vector : BM25 | SereneDB nfcorpus prompt | SereneDB trec-covid prompt | Manticore nfcorpus prompt | Manticore trec-covid prompt | SereneDB trec-covid no prompt | Manticore trec-covid no prompt |
+|:--|--:|--:|--:|--:|--:|--:|
+| 0.5 : 1 | 0.38322 | 0.82451 | 0.38117 | 0.83893 | 0.73669 | 0.78112 |
+| 0.67 : 1 | 0.38497 | 0.83503 | 0.38571 | 0.84049 | **0.74538** | **0.79716** |
+| 1 : 1 | 0.39203 | 0.84846 | 0.39305 | **0.85635** | 0.71698 | 0.79105 |
+| 1.5 : 1 | 0.39740 | 0.84992 | 0.39713 | 0.85503 | 0.63902 | 0.66570 |
+| 2 : 1 | 0.40065 | 0.85336 | 0.40191 | 0.85103 | 0.60786 | 0.60996 |
+| 3 : 1 | 0.40509 | **0.85458** | 0.40703 | 0.85413 | 0.56247 | 0.56106 |
+| 5 : 1 | **0.40992** | 0.84667 | **0.41151** | 0.84907 | 0.51961 | 0.52457 |
+
+nfcorpus without the prompt follows the same pattern as with it (SereneDB 0.398 at 1 : 1, 0.408 at 3 : 1, 0.411 at
+5 : 1). With the query prompt, 3 : 1 is SereneDB's best compromise across both datasets: 0.405 / 0.855, against
+0.392 / 0.848 at equal weights. Without the prompt, the vector weight has to go down instead. Query times are
+unchanged by the weights: SereneDB 3–4 ms, Manticore about 3 ms on nfcorpus and 26 ms on trec-covid.

@@ -9,3 +9,6 @@
 data/**/*.npy
 data/**/*.npy.progress
 benchmark_serenedb_*.csv
+
+# Cross-engine comparison: cached query vectors
+data/**/*.npz
